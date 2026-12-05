@@ -61,6 +61,7 @@ class VpnService : BaseVpnService(),
         ServiceRegistry.vpnService = this
         defaultSessionName = resolveRepository().getString(Res.string.app_name)
         super.startProcesses() // launch proxy instance
+        VpnTrafficProbe.start(this)
     }
 
     override var wakeLock: PowerManager.WakeLock? = null
@@ -72,6 +73,7 @@ class VpnService : BaseVpnService(),
     }
 
     override suspend fun killProcesses() {
+        VpnTrafficProbe.stop()
         conn?.close()
         conn = null
         super.killProcesses()
