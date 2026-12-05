@@ -1,0 +1,83 @@
+name: Fork Android
+
+on:
+  push:
+    branches:
+      - feat/http-method
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_CERT_SHA256: fb69df0844708533c11f034ae44f7148ea27ca321cadd76817e198ecda677715
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: ./.github/actions/load-build-versions
+      - uses: ./.github/actions/setup-ndk
+      - uses: ./.github/actions/setup-jbr
+      - uses: ./.github/actions/gradle-cache
+        with:
+          read-only: 'true'
+          build-cache-name: fork-android
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: ./.github/actions/go-android-cache
+        with:
+          read-only: 'true'
+      - name: Cache route assets
+        id: cache-assets
+        uses: actions/cache@v6
+        with:
+          path: composeApp/src/jvmMain/composeResources/files/sing-box
+          key: >-
+            assets-v2-${{ env.GEOIP_VERSION }}-${{ env.GEOSITE_VERSION }}-${{ hashFiles('buildScript/lib/assets.sh', 'libcore/cmd/internal/ruleset_generate/**', 'libcore/go.mod', 'libcore/go.sum') }}
+      - name: Prepare assets
+        if: steps.cache-assets.outputs.cache-hit != 'true'
+        run: make assets
+      - name: Write signing properties
+        env:
+          LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
+        run: printf '%s' "$LOCAL_PROPERTIES" > local.properties
+      - name: Build Android libcore
+        run: make libcore_android
+      - name: Download Go modules
+        run: cd libcore && go mod download
+      - name: Generate about libraries metadata
+        run: make aboutlibraries_go aboutlibraries_android
+      - name: Build Android app
+        run: make apk
+      - name: Verify signing certificate
+        run: |
+          apk="$(find androidApp/build/outputs/apk -name '*arm64-v8a*.apk' | head -n 1)"
+          test -n "$apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)"
+          test -n "$apksigner"
+          "$apksigner" verify --print-certs "$apk" | tee signing-certs.txt
+          actual="$(grep -i 'SHA-256 digest' signing-certs.txt | head -n 1 | sed 's/.*: //' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          test "$actual" = "$EXPECTED_CERT_SHA256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: androidApp/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: signing-certs
+          path: signing-certs.txt
+          if-no-files-found: warn
